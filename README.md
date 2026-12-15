@@ -39,8 +39,18 @@ Sources live under `src/main/java/com/techducat/speso/`, tests under `src/test/j
 
 ```sh
 ./build.sh      # javac if present, else the jdk.compiler module -> out/
-./test.sh       # SelfTest + AnchoredTest + DeflationTest + ToolsTest, each in its own JVM (Params are static): 253 checks
+./test.sh       # rebuilds, then SelfTest + AnchoredTest + DeflationTest + ToolsTest, each in its own JVM (Params are static): 278 checks
 ```
+
+Launchers (they build `out/` on first use; put `-D` options in `SPESO_JAVA_OPTS`):
+
+```sh
+./bin/speso --i-understand-unaudited --port 7000 --mine --rpc 7100     # full node: java ... com.techducat.speso.Main
+./bin/speso-wallet --wallet alice.dat new                              # thin wallet: java ... com.techducat.speso.Cli
+./bin/speso-feed --probe                                               # one-shot World Bank + IMF fetch: java ... com.techducat.speso.Feed
+```
+
+Needs JDK 17 or newer. CI (`.github/workflows/ci.yml`) builds and tests on JDK 17 and 21.
 
 ### A node (full node + miner + optional RPC and automatic oracle feed)
 
@@ -138,12 +148,13 @@ that line to the file by hand.
 
 | Piece | How it was checked |
 |---|---|
-| Ledger, two-key oracle, slashing, deflation, peg feedback, RPC, thin wallet, feed logic | 253 automated checks: `SelfTest` 119, `AnchoredTest` 32, `DeflationTest` 28, `ToolsTest` 74 |
+| Ledger, two-key oracle, slashing, deflation, peg feedback, RPC, thin wallet, feed logic | 278 automated checks: `SelfTest` 119, `AnchoredTest` 32, `DeflationTest` 28, `ToolsTest` 99 |
+| Java 17 | Compiled and all four suites run on JDK 17.0 and JDK 21 (a `System.out.charset()` call, Java 18+, had broken the Java 17 build; fixed, and CI now builds on both) |
 | Feed against World Bank / IMF **reply formats** | Fixtures in the author's reading of the formats, served by a local fake server |
 | Whole pipeline across real processes | One node (publisher, reporter and miner, threshold 1) and thin wallets in separate JVMs: feed file -> attestation -> score -> payments, pending/confirmed tracking, market quote -> lower supply target (see the usability test below) |
 | **Real World Bank / IMF endpoints** | **Not contacted** (the build environment could not reach them). First live run is yours: use `--probe`. |
 | **Several publishers on several machines** | **Not run.** The ledger rules for three publishers are tested; the multi-machine setup is not. |
-| **Gradle build** | **Not run** (Gradle was not available). `build.sh` is the tested path. Treat `build.gradle` as unverified. |
+| **Gradle build** | **Not run** (Gradle was not available). `build.sh` is the tested path. Treat `build.gradle` as unverified. The CI workflow has a non-blocking Gradle job that will report on it. |
 
 ## Files
 
@@ -274,7 +285,7 @@ Video: [`usability/speso-usability-test.mp4`](usability/speso-usability-test.mp4
 - The oracle status line is still long and jargon-heavy for a first-time user.
 - Deflation (burning above the ceiling) is covered by `DeflationTest`, not by this run: the supply never passed its ceiling.
 - Terminals that cannot show the spesmilo sign print `Sm`.
-- There is no launcher script: the commands are `java -cp out com.techducat.speso.Cli` and `...Main`.
+- ~~There is no launcher script~~ Launchers now exist in `bin/` (`speso`, `speso-wallet`, `speso-feed`).
 
 | # | Screen | What it shows |
 |---|---|---|

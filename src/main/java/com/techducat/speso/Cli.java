@@ -26,7 +26,12 @@ import java.util.*;
  */
 public final class Cli {
     public static void main(String[] a) {
-        System.exit(run(a, System.out, System.err));
+        try {
+            System.exit(run(a, System.out, System.err));
+        } catch (ExceptionInInitializerError e) {     // a bad -Dspeso.* setting: say which one, not a stack trace
+            System.err.println("invalid settings: " + (e.getCause() != null ? e.getCause().getMessage() : e));
+            System.exit(1);
+        }
     }
 
     static int run(String[] args, PrintStream out, PrintStream err) {
@@ -38,8 +43,8 @@ public final class Cli {
         try {
             for (int i = 0; i < args.length; i++) {
                 switch (args[i]) {
-                    case "--rpc" -> rpc = args[++i];
-                    case "--wallet" -> wfile = args[++i];
+                    case "--rpc" -> rpc = value(args, ++i, "--rpc");
+                    case "--wallet" -> wfile = value(args, ++i, "--wallet");
                     case "--plain-wallet" -> plain = true;
                     default -> rest.add(args[i]);
                 }
@@ -61,6 +66,12 @@ public final class Cli {
             } else err.println("error: " + e.getMessage());
             return 2;
         }
+    }
+
+    /** The argument after an option, or a clear error instead of an ArrayIndexOutOfBoundsException. */
+    private static String value(String[] args, int i, String option) {
+        if (i >= args.length) throw new IllegalArgumentException(option + " needs a value");
+        return args[i];
     }
 
     static final Map<String, String> USAGE = new LinkedHashMap<>();
@@ -118,6 +129,9 @@ public final class Cli {
             case "new" -> {
                 if (Files.exists(Paths.get(wfile))) throw new IllegalStateException("wallet already exists at " + wfile);
                 char[] pw = password(plain);
+                // A typed password is asked for twice: a typo would lock the funds away for good (there is no recovery)
+                String env = System.getenv("SPESO_PASSWORD");
+                if (pw != null && (env == null || env.isEmpty())) Wallet.confirmOnConsole(pw);
                 try { out.println("created " + wfile + "\naddress: " + Wallet.loadOrCreate(wfile, pw).address
                         + "\nLosing the file or the password loses the funds. There is no recovery."); }
                 finally { if (pw != null) Arrays.fill(pw, '\0'); }

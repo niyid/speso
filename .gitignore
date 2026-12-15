@@ -6,3 +6,15 @@ wallet.dat
 node.key
 chain.dat
 peers.dat
+# build and tooling output
+build/
+.gradle/
+*.zip
+*.tmp
+.idea/
+*.iml
+.vscode/
+.DS_Store
+# never commit keys
+*.key
+wallet*.dat

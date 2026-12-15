@@ -20,6 +20,12 @@ import java.util.*;
  * --i-understand-unaudited is required: this software has not been audited and must not hold anything of value.
  */
 public final class Main {
+    /** The value after an option, or a clear error instead of an ArrayIndexOutOfBoundsException. */
+    private static String next(String[] args, int i) {
+        if (i >= args.length) throw new IllegalArgumentException(args[i - 1] + " needs a value");
+        return args[i];
+    }
+
     public static void main(String[] args) throws Exception {
         int port = 7000;
         String dataDir = null, walletFile = null, feed = null, publish = null;
@@ -28,26 +34,35 @@ public final class Main {
         int rpcPort = 0;
         String rpcBind = "127.0.0.1", feedConfig = null;
         List<String> peerArgs = new ArrayList<>(), allowArgs = new ArrayList<>();
-        for (int i = 0; i < args.length; i++) {
-            switch (args[i]) {
-                case "--port"   -> port = Integer.parseInt(args[++i]);
-                case "--data"   -> dataDir = args[++i];
-                case "--wallet" -> walletFile = args[++i];
-                case "--peer"   -> peerArgs.add(args[++i]);
-                case "--allow"  -> allowArgs.add(args[++i]);
-                case "--feed"   -> feed = args[++i];
-                case "--publish" -> publish = args[++i];
-                case "--rpc"    -> rpcPort = Integer.parseInt(args[++i]);
-                case "--rpc-bind" -> rpcBind = args[++i];
-                case "--auto-feed" -> autoFeed = true;
-                case "--feed-config" -> feedConfig = args[++i];
-                case "--feed-hours" -> feedHours = Long.parseLong(args[++i]);
-                case "--i-understand-unaudited" -> accepted = true;
-                case "--pause"  -> pause = Long.parseLong(args[++i]);
-                case "--mine"   -> mine = true;
-                case "--plain-wallet" -> plain = true;
-                default -> { System.err.println("unknown option " + args[i]); System.exit(1); }
+        try {
+            for (int i = 0; i < args.length; i++) {
+                switch (args[i]) {
+                    case "--port"   -> port = Integer.parseInt(next(args, ++i));
+                    case "--data"   -> dataDir = next(args, ++i);
+                    case "--wallet" -> walletFile = next(args, ++i);
+                    case "--peer"   -> peerArgs.add(next(args, ++i));
+                    case "--allow"  -> allowArgs.add(next(args, ++i));
+                    case "--feed"   -> feed = next(args, ++i);
+                    case "--publish" -> publish = next(args, ++i);
+                    case "--rpc"    -> rpcPort = Integer.parseInt(next(args, ++i));
+                    case "--rpc-bind" -> rpcBind = next(args, ++i);
+                    case "--auto-feed" -> autoFeed = true;
+                    case "--feed-config" -> feedConfig = next(args, ++i);
+                    case "--feed-hours" -> feedHours = Long.parseLong(next(args, ++i));
+                    case "--i-understand-unaudited" -> accepted = true;
+                    case "--pause"  -> pause = Long.parseLong(next(args, ++i));
+                    case "--mine"   -> mine = true;
+                    case "--plain-wallet" -> plain = true;
+                    default -> { System.err.println("unknown option " + args[i]); System.exit(1); }
+                }
             }
+        } catch (IllegalArgumentException e) {      // includes NumberFormatException
+            System.err.println("bad command line: " + e.getMessage());
+            System.exit(1);
+        }
+        if (feedHours < 1) {       // 0 would make the feed updater re-fetch in a tight loop and hammer the upstream APIs
+            System.err.println("--feed-hours must be at least 1");
+            System.exit(1);
         }
         if (!accepted) {
             System.err.println("The Speso has NOT been audited by anyone and must not hold anything of real value.");
@@ -58,6 +73,10 @@ public final class Main {
         try {
             Params.checkLaunch(Params.NETWORK, !Params.PUBLISHERS.isEmpty(), accepted);
         } catch (IllegalStateException e) { System.err.println(e.getMessage()); System.exit(1); }
+        catch (ExceptionInInitializerError e) {     // a bad -Dspeso.* setting: say which one, not a stack trace
+            System.err.println("invalid settings: " + (e.getCause() != null ? e.getCause().getMessage() : e));
+            System.exit(1);
+        }
         System.out.println(Params.MAINNET
                 ? "*** MAINNET - UNAUDITED SOFTWARE. Keep only what you can afford to lose. See SECURITY.md. ***"
                 : "*** " + Params.NETWORK.toUpperCase() + ": experimental network. Coins here have no value and must not be treated as money. ***");
@@ -76,6 +95,11 @@ public final class Main {
             if (password == null || password.length == 0) {
                 System.err.println("A wallet password is required (set SPESO_PASSWORD or type it), or pass --plain-wallet.");
                 return;
+            }
+            // A typed password for a NEW wallet is asked twice: a typo would lock the funds away for good.
+            if (env == null && !java.nio.file.Files.exists(java.nio.file.Paths.get(walletFile))) {
+                try { Wallet.confirmOnConsole(password); }
+                catch (java.security.GeneralSecurityException e) { System.err.println(e.getMessage()); return; }
             }
         }
         Wallet wallet;
@@ -107,7 +131,13 @@ public final class Main {
         long maxAge = 0;
         if (autoFeed) {
             String file = feed != null ? feed : publish != null ? publish : dataDir + "/indicators.txt";
-            Feed.Config fc = feedConfig == null ? new Feed.Config() : Feed.Config.load(feedConfig);
+            Feed.Config fc;
+            try { fc = feedConfig == null ? new Feed.Config() : Feed.Config.load(feedConfig); }
+            catch (java.io.IOException | RuntimeException e) {
+                System.err.println("cannot read --feed-config " + feedConfig + ": " + e.getMessage());
+                node.stop();
+                return;
+            }
             updater = new Feed.Updater(fc, java.nio.file.Paths.get(file), feedHours * 3600_000L, m -> System.out.println("[feed] " + m));
             updater.start();
             maxAge = 2 * feedHours * 3600_000L;       // a feed that stops refreshing goes silent instead of repeating old numbers
@@ -158,12 +188,14 @@ public final class Main {
                     }
                     case "send" -> {
                         long fee = c.length > 3 ? Params.parse(c[3]) : Params.MIN_FEE;
+                        requireAddress(c[1]);
                         Transaction t = wallet.pay(c[1], Params.parse(c[2]), fee, ledger.nextSeq(wallet.address));
                         String err = node.submit(t);
                         System.out.println(err == null ? "submitted " + t.id() + " (confirms when mined)" : err);
                     }
                     case "sendgbu" -> {
                         long fee = c.length > 4 ? Params.parse(c[4]) : Params.MIN_FEE;
+                        requireAddress(c[1]);
                         Transaction t = wallet.payGbu(c[1], Params.parse(c[2]), Params.parse(c[3]), fee, ledger.nextSeq(wallet.address));
                         String err = node.submit(t);
                         System.out.println(err == null ? "submitted " + t.id() + " (settles at the rate of the block that mines it)" : err);
@@ -210,6 +242,10 @@ public final class Main {
                     case "quit" -> { if (rpcServer != null) rpcServer.stop(); if (feedUpdater != null) feedUpdater.stop(); node.stop(); return; }
                     default -> System.out.println("?");
                 }
+            } catch (IndexOutOfBoundsException e) {
+                System.out.println("error: missing argument for '" + c[0] + "' (type 'help')");
+            } catch (IllegalArgumentException e) {
+                System.out.println("error: " + e.getMessage());
             } catch (Exception e) {
                 System.out.println("error: " + e);
             }
@@ -222,5 +258,11 @@ public final class Main {
             node.stop();
         }));
         try { Thread.currentThread().join(); } catch (InterruptedException ignored) { }
+    }
+
+    /** Same wording as the thin wallet: a bad address used to surface as a misleading "invalid signature". */
+    private static void requireAddress(String to) {
+        if (!Crypto.isAddress(to))
+            throw new IllegalArgumentException("bad address '" + to + "' (an address is 40 hexadecimal characters; get yours with 'me')");
     }
 }

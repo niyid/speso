@@ -60,13 +60,33 @@ final class Wallet {
         } catch (UnsupportedOperationException e) {                 // non-POSIX filesystem
             Files.createFile(p);
         }
-        Files.write(p, lines, StandardCharsets.UTF_8);
+        // From here the file is ours. If writing fails half way (disk full, I/O error) remove it: an empty or partial
+        // wallet file would otherwise block the next "create" and could never be opened. force() makes the key
+        // reach the disk before we report success, because a wallet that vanishes in a crash is lost funds.
+        try {
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap((String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8));
+            try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(p, StandardOpenOption.WRITE)) {
+                while (buf.hasRemaining()) ch.write(buf);
+                ch.force(true);
+            }
+        } catch (IOException | RuntimeException e) {
+            try { Files.deleteIfExists(p); } catch (IOException ignored) { /* keep the original error */ }
+            throw e;
+        }
         return new Wallet(toPrivate(pkcs8), pub);
     }
 
     private static Wallet load(Path p, char[] password) throws IOException, GeneralSecurityException {
         List<String> l = Files.readAllLines(p, StandardCharsets.UTF_8);
         if (l.isEmpty()) throw new GeneralSecurityException("empty wallet file");
+        try {
+            return parse(l, password);
+        } catch (IndexOutOfBoundsException | IllegalArgumentException e) {      // truncated or hand-edited file
+            throw new GeneralSecurityException("malformed wallet file " + p);
+        }
+    }
+
+    private static Wallet parse(List<String> l, char[] password) throws GeneralSecurityException {
         switch (l.get(0)) {
             case PLAIN -> { return new Wallet(toPrivate(Crypto.unb64(l.get(2))), l.get(1)); }
             case ENC -> {
@@ -100,6 +120,22 @@ final class Wallet {
 
     private static PrivateKey toPrivate(byte[] pkcs8) throws GeneralSecurityException {
         return KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(pkcs8));
+    }
+
+    /**
+     * For a NEW wallet whose password was typed (not taken from the environment): ask a second time and compare.
+     * A typo here would lock the funds away for good, since there is no recovery. Clears `typed` on a mismatch.
+     */
+    static void confirmOnConsole(char[] typed) throws GeneralSecurityException {
+        java.io.Console con = System.console();
+        if (con == null) return;
+        char[] again = con.readPassword("repeat password: ");
+        boolean same = again != null && Arrays.equals(typed, again);
+        if (again != null) Arrays.fill(again, '\0');
+        if (!same) {
+            Arrays.fill(typed, '\0');
+            throw new GeneralSecurityException("the two passwords differ; no wallet was created");
+        }
     }
 
     // ---------------------------------------------------------------- building transactions

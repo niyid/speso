@@ -73,6 +73,21 @@ final class Params {
     static {
         checkPublisherConfig(PUBLISHERS.size(), PUBLISHER_THRESHOLD);
         if (SLASH_PCT < 0 || SLASH_PCT > 20) throw new IllegalStateException("speso.slashpct must be 0..20");
+        checkTunables(INIT_BITS, RETARGET_INTERVAL, TARGET_BLOCK_MS, SUPPLY_BASE, ORACLE_WINDOW);
+    }
+
+    /**
+     * The -Dspeso.* overrides must make sense: a retarget interval below 4 or a zero block time would corrupt the
+     * difficulty rule (negative or zero targets), and an out-of-range starting difficulty would make the genesis
+     * block unsolvable or trivial. Fails at startup with the property's name, instead of misbehaving later. Pure, so it is testable.
+     */
+    static void checkTunables(int initBits, int retarget, long blockMs, long supplyBase, int oracleWindow) {
+        if (initBits < MIN_BITS || initBits > MAX_BITS)
+            throw new IllegalStateException("speso.initbits must be " + MIN_BITS + ".." + MAX_BITS + " (got " + initBits + ")");
+        if (retarget < 4) throw new IllegalStateException("speso.retarget must be >= 4 (got " + retarget + ")");
+        if (blockMs <= 0) throw new IllegalStateException("speso.blockms must be > 0 (got " + blockMs + ")");
+        if (supplyBase <= 0) throw new IllegalStateException("speso.supplybase must be > 0");
+        if (oracleWindow < 2) throw new IllegalStateException("speso.oraclewindow must be >= 2 (got " + oracleWindow + ")");
     }
 
     /** The threshold must be a strict majority of the publisher set, and reachable. Pure, so it is testable. */
@@ -153,8 +168,22 @@ final class Params {
     }
 
     private static String symbol() {
-        try { return System.out.charset().newEncoder().canEncode('\u20B7') ? "\u20B7" : "Sm"; }
+        try { return stdoutCharset().newEncoder().canEncode('\u20B7') ? "\u20B7" : "Sm"; }
         catch (Exception e) { return "Sm"; }
+    }
+
+    /**
+     * The charset standard output really uses. PrintStream.charset() would answer this directly but only exists
+     * from Java 18, and this project targets Java 17: ask the JDK's own properties (stdout.encoding is set from
+     * Java 19, sun.stdout.encoding before that) and fall back to the default charset.
+     */
+    private static java.nio.charset.Charset stdoutCharset() {
+        for (String key : new String[]{"stdout.encoding", "sun.stdout.encoding"}) {
+            String v = System.getProperty(key);
+            if (v == null || v.isEmpty()) continue;
+            try { return java.nio.charset.Charset.forName(v); } catch (Exception ignored) { /* unknown name: try the next */ }
+        }
+        return java.nio.charset.Charset.defaultCharset();
     }
 
     /** 1500 spesoj -> "1.5" (spesmiloj). */

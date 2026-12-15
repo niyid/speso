@@ -37,6 +37,7 @@ import java.util.function.Consumer;
 final class Node {
     static final int MAX_LINE = 512 * 1024, MAX_PEERS = 32, BAN_THRESHOLD = 100, MAX_BATCH = 100;
     static final long BAN_MS = 10 * 60 * 1000L;
+    static final int MAX_PEER_FAILURES = 3;        // consecutive failed contacts before a peer is forgotten
 
     final Ledger ledger;
     final int port;
@@ -48,6 +49,7 @@ final class Node {
     private final Map<String, Bucket> buckets = new ConcurrentHashMap<>();
     private final Map<String, Integer> penalties = new ConcurrentHashMap<>();
     private final Map<String, Long> bans = new ConcurrentHashMap<>();
+    private final Map<String, Integer> peerFailures = new ConcurrentHashMap<>();
     private final ExecutorService handlers = pool(32, 64, true);
     private final ExecutorService outbound = pool(8, 256, false);
     private volatile boolean running = true, mining = false, reporting = false, publishing = false;
@@ -55,10 +57,21 @@ final class Node {
 
     Node(Ledger ledger, int port, Wallet identity, Store store, Consumer<String> log) {
         this.ledger = ledger; this.port = port; this.identity = identity; this.store = store; this.log = log;
-        if (store != null) for (String p : store.readPeers()) if (peers.size() < MAX_PEERS) peers.add(p);
+        if (store != null) for (String p : store.readPeers()) if (peers.size() < MAX_PEERS && validPeer(p)) peers.add(p);
     }
 
     Set<String> peers() { return peers; }
+
+    /** "host:port" with a numeric port in 1..65535. A hand-edited peers.dat or a typo must not crash the gossip threads. */
+    static boolean validPeer(String p) {
+        if (p == null) return false;
+        int c = p.lastIndexOf(':');
+        if (c <= 0 || c == p.length() - 1) return false;
+        try {
+            int port = Integer.parseInt(p.substring(c + 1));
+            return port >= 1 && port <= 65535;
+        } catch (NumberFormatException e) { return false; }
+    }
     void allowOnly(String peerId) { allow.add(peerId); }
     boolean isBanned(String key) {
         Long until = bans.get(key);
@@ -149,7 +162,7 @@ final class Node {
 
     void stop() {
         running = false; mining = false; reporting = false; publishing = false;
-        try { server.close(); } catch (IOException ignored) {}
+        try { if (server != null) server.close(); } catch (IOException ignored) {}
         handlers.shutdownNow(); outbound.shutdownNow();
     }
 
@@ -265,6 +278,7 @@ final class Node {
 
     /** Join the network through one known peer. */
     void connect(String peer) {
+        if (!validPeer(peer)) { log.accept("bad peer address '" + peer + "' (expected host:port)"); return; }
         addPeer(peer);
         try {
             for (String p : request(peer, "HELLO")) addPeer(p);
@@ -272,10 +286,26 @@ final class Node {
         sync();
     }
 
-    private void gossip(String msg) {
+    /**
+     * Send a message to every known peer. A peer is forgotten only after MAX_PEER_FAILURES failed contacts in a row:
+     * dropping it on the first failure meant a peer that was merely busy (it sheds load by closing connections) or
+     * briefly unreachable was lost for good, and a node that lost all its peers this way never heard from the network again.
+     */
+    void gossip(String msg) {
         for (String p : peers)
             outbound.execute(() -> {
-                try { request(p, msg); } catch (IOException e) { peers.remove(p); }
+                try {
+                    request(p, msg);
+                    peerFailures.remove(p);
+                } catch (IOException | RuntimeException e) {
+                    if (peerFailures.merge(p, 1, Integer::sum) >= MAX_PEER_FAILURES) {
+                        peerFailures.remove(p);
+                        if (peers.remove(p)) {
+                            log.accept("dropped peer " + p + " after " + MAX_PEER_FAILURES + " failed contacts");
+                            if (store != null) store.writePeers(peers);
+                        }
+                    }
+                }
             });
     }
 
@@ -328,7 +358,8 @@ final class Node {
     String submit(Transaction t) {
         Ledger.TxResult r = submitTx(t);
         if (r != Ledger.TxResult.ACCEPTED)
-            return "rejected: " + (r == Ledger.TxResult.INVALID ? "invalid signature, or the fee is below the minimum"
+            return "rejected: " + (r == Ledger.TxResult.INVALID
+                    ? "invalid transaction (bad signature, fee below the minimum, non-positive amount, or a malformed address)"
                     : ledger.rejectReason(t));
         return null;
     }

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Full node (+ miner, optional RPC and feed):   ./bin/speso --i-understand-unaudited --port 7000 --mine --rpc 7100
+# Builds out/ on first use. Put -D options in SPESO_JAVA_OPTS, e.g.
+#   SPESO_JAVA_OPTS="-Dspeso.publishers=<addrP1>,<addrP2>,<addrP3>" ./bin/speso --i-understand-unaudited ...
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+[ -d "$ROOT/out" ] || "$ROOT/build.sh" >&2
+# shellcheck disable=SC2086   # SPESO_JAVA_OPTS is meant to word-split into several -D options
+exec java $SPESO_JAVA_OPTS -cp "$ROOT/out" com.techducat.speso.Main "$@"

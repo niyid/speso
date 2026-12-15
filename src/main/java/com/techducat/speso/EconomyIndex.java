@@ -106,7 +106,10 @@ final class EconomyIndex {
                 if (kv.length != 2) continue;
                 for (int i = 0; i < N; i++)
                     if (NAMES[i].equals(kv[0].trim())) {
-                        r[i] = Math.round(Double.parseDouble(kv[1].trim()) * 100);
+                        double v = Double.parseDouble(kv[1].trim());
+                        // Math.round(NaN) is 0, which would pass as a perfectly valid reading: refuse non-numbers outright
+                        if (Double.isNaN(v) || Double.isInfinite(v)) return null;
+                        r[i] = Math.round(v * 100);
                         seen[i] = true;
                     }
             }
@@ -125,7 +128,9 @@ final class EconomyIndex {
             for (String line : Files.readAllLines(Paths.get(path))) {
                 String[] kv = line.trim().split("=");
                 if (kv.length == 2 && kv[0].trim().equals("market")) {
-                    long q = Math.round(Double.parseDouble(kv[1].trim()) * SCORE_BASE);
+                    double v = Double.parseDouble(kv[1].trim());
+                    if (Double.isNaN(v) || Double.isInfinite(v)) return 0;
+                    long q = Math.round(v * SCORE_BASE);
                     return q >= SCORE_MIN && q <= SCORE_MAX ? q : 0;
                 }
             }

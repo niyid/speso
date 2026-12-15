@@ -1,4 +1,4 @@
-// Build: gradle build          (compiles, runs the three test suites)
+// Build: gradle build          (compiles, runs the four test suites)
 // Run:   gradle installDist    then build/install/speso/bin/{speso,speso-wallet,speso-feed}
 //
 // No dependencies: everything is the JDK (java.net.http, jdk.httpserver). Needs JDK 17+.
@@ -26,7 +26,7 @@ application {
 }
 
 // The tests are plain main() programs. Params are static, so each suite needs its own JVM.
-['SelfTest', 'AnchoredTest', 'ToolsTest'].each { name ->
+['SelfTest', 'AnchoredTest', 'DeflationTest', 'ToolsTest'].each { name ->
     tasks.register("run${name}", JavaExec) {
         group = 'verification'
         description = "Runs com.techducat.speso.${name} in its own JVM"
@@ -35,7 +35,7 @@ application {
     }
 }
 
-tasks.named('check') { dependsOn 'runSelfTest', 'runAnchoredTest', 'runToolsTest' }
+tasks.named('check') { dependsOn 'runSelfTest', 'runAnchoredTest', 'runDeflationTest', 'runToolsTest' }
 // the stock 'test' task has no JUnit tests to find
 tasks.named('test') { enabled = false }
 

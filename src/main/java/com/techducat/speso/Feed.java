@@ -38,6 +38,7 @@ import java.util.function.Consumer;
  */
 final class Feed {
     static final class FeedException extends Exception {
+        private static final long serialVersionUID = 1L;
         FeedException(String m) { super(m); }
     }
 
@@ -91,8 +92,11 @@ final class Feed {
     // ------------------------------------------------------------------ fetching
 
     private String get(String url, String accept) throws IOException {
+        URI uri;
+        try { uri = URI.create(url); }
+        catch (IllegalArgumentException e) { throw new IOException("bad URL '" + url.replaceAll("\\?.*", "") + "' (check wb.base / imf.base)"); }
         try {
-            HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(25))
+            HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(25))
                     .header("Accept", accept).header("User-Agent", "speso-feed/1").GET().build();
             HttpResponse<InputStream> r = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
             byte[] body;
@@ -268,6 +272,10 @@ final class Feed {
                     log.accept("feed updated: " + EconomyIndex.describe(r.indicators));
                 } catch (FeedException | IOException e) {
                     log.accept("feed NOT updated (" + e.getMessage() + ")");
+                    wait = Math.min(intervalMs, 15 * 60 * 1000L);
+                } catch (RuntimeException e) {
+                    // an unexpected bug must not silently end the thread: the feed would then just age out with no explanation
+                    log.accept("feed NOT updated (internal error: " + e + ")");
                     wait = Math.min(intervalMs, 15 * 60 * 1000L);
                 }
                 try { Thread.sleep(wait); } catch (InterruptedException e) { return; }

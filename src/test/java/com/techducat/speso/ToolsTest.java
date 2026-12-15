@@ -105,6 +105,7 @@ public final class ToolsTest {
         json();
         feed();
         rpcAndWallet();
+        hardening();
 
         System.out.println(SelfTest.failures == 0 ? "\nTOOLS: ALL TESTS PASSED" : "\n" + SelfTest.failures + " FAILED");
         System.exit(SelfTest.failures == 0 ? 0 : 1);
@@ -256,6 +257,118 @@ public final class ToolsTest {
         out.setLength(0);
         out.append(o.toString(StandardCharsets.UTF_8)).append(e.toString(StandardCharsets.UTF_8));
         return rc;
+    }
+
+    // ------------------------------------------------------------------ regression tests for the review fixes
+
+    static boolean refuses(Runnable r) {
+        try { r.run(); return false; } catch (IllegalStateException e) { return true; }
+    }
+
+    static void hardening() throws Exception {
+        section("JSON: strict numbers and \\u escapes");
+        boolean allRefused = true;
+        for (String bad : new String[]{"007", "+5", "1.", "-", ".5", "1e", "\"\\u00zz\"", "\"\\u+123\"", "\"\\u-123\"", "\"\\u12\""}) {
+            try { Json.parse(bad); allRefused = false; System.out.println("    wrongly accepted: " + bad); }
+            catch (IllegalArgumentException e) { /* expected */ }
+        }
+        check("numbers and \\u escapes outside the JSON grammar are refused", allRefused);
+        check("valid numbers and escapes still parse (0, -0, 10, -1.5E-3, \\u00e9)",
+                Json.parse("0").equals(0L) && Json.parse("-0").equals(0L) && Json.parse("10").equals(10L)
+                && Json.parse("-1.5E-3").equals(-0.0015) && Json.parse("\"\\u00e9\"").equals("\u00e9"));
+
+        section("Feed file: not-a-number is not a reading");
+        Path d = Files.createTempDirectory("hard");
+        Path f = d.resolve("ind.txt");
+        Files.write(f, List.of("gdp=2.8", "inflation=2.0", "unemployment=5.0", "trade=3.0", "stress=30"));
+        check("a normal feed file is read", EconomyIndex.readFeed(f.toString()) != null);
+        boolean nanRefused = true;
+        for (String bad : new String[]{"NaN", "Infinity", "-Infinity"}) {
+            Files.write(f, List.of("gdp=" + bad, "inflation=2.0", "unemployment=5.0", "trade=3.0", "stress=30"));
+            if (EconomyIndex.readFeed(f.toString()) != null) { nanRefused = false; System.out.println("    wrongly accepted: gdp=" + bad); }
+        }
+        check("gdp=NaN / Infinity / -Infinity make the whole file unusable (NaN used to count as a reading of 0)", nanRefused);
+        Files.write(f, List.of("gdp=2.8", "market=NaN"));
+        check("market=NaN is no quote", EconomyIndex.readQuote(f.toString()) == 0);
+        Files.write(f, List.of("gdp=2.8", "market=1.05"));
+        check("market=1.05 is still a quote (10500)", EconomyIndex.readQuote(f.toString()) == 10_500);
+
+        section("Launch settings: nonsense overrides are refused at startup");
+        check("the defaults pass", !refuses(() -> Params.checkTunables(12, 20, 10_000, 21_000_000L * 1000, 50)));
+        check("a starting difficulty outside MIN_BITS..MAX_BITS is refused", refuses(() -> Params.checkTunables(3, 20, 10_000, 1000, 50))
+                && refuses(() -> Params.checkTunables(Params.MAX_BITS + 1, 20, 10_000, 1000, 50)));
+        check("a retarget interval below 4 is refused", refuses(() -> Params.checkTunables(12, 3, 10_000, 1000, 50)));
+        check("a zero or negative block time is refused", refuses(() -> Params.checkTunables(12, 20, 0, 1000, 50))
+                && refuses(() -> Params.checkTunables(12, 20, -5, 1000, 50)));
+        check("a zero supply base is refused", refuses(() -> Params.checkTunables(12, 20, 10_000, 0, 50)));
+        check("an oracle window below 2 is refused", refuses(() -> Params.checkTunables(12, 20, 10_000, 1000, 1)));
+
+        section("Wallet files");
+        Path w = d.resolve("w.dat");
+        Wallet created = Wallet.loadOrCreate(w.toString(), "pw".toCharArray());
+        try {
+            check("a new wallet file is private (rw-------)",
+                    Files.getPosixFilePermissions(w).equals(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
+        } catch (UnsupportedOperationException e) { check("(not a POSIX filesystem: permission check skipped)", true); }
+        check("the wallet reopens with the same address", Wallet.loadOrCreate(w.toString(), "pw".toCharArray()).address.equals(created.address));
+        check("the wallet file ends with a newline and has no stray temp files beside it",
+                Files.readString(w).endsWith("\n") && Files.list(d).noneMatch(x -> x.getFileName().toString().endsWith(".tmp")));
+        String[][] broken = {
+                {"SPESO-WALLET-PLAIN-1"},                              // truncated
+                {"SPESO-WALLET-PLAIN-1", "x", "!!!not base64!!!"},
+                {"SPESO-WALLET-ENC-1"},
+                {"SPESO-WALLET-ENC-1", "abc", "AA", "AA", "pub", "AA"},    // iteration count is not a number
+                {"something else entirely"}};
+        boolean clean = true;
+        for (int i = 0; i < broken.length; i++) {
+            Path bp = d.resolve("broken" + i + ".dat");
+            Files.write(bp, List.of(broken[i]));
+            try { Wallet.loadOrCreate(bp.toString(), "pw".toCharArray()); clean = false; System.out.println("    opened: " + i); }
+            catch (java.security.GeneralSecurityException e) { /* a clean, catchable error */ }
+            catch (RuntimeException e) { clean = false; System.out.println("    raw " + e + " for case " + i); }
+        }
+        check("a truncated or hand-edited wallet file is a clean error, not an IndexOutOfBounds stack trace", clean);
+
+        section("Thin wallet: command line");
+        StringBuilder out = new StringBuilder();
+        check("'--rpc' without a value is a clear error, not an array-index message",
+                cli(out, "--rpc") == 2 && out.toString().contains("--rpc needs a value"));
+        check("'--wallet' without a value is a clear error", cli(out, "--wallet") == 2 && out.toString().contains("--wallet needs a value"));
+
+        section("Node: peers and error messages");
+        check("peer addresses must be host:port with a port in 1..65535",
+                Node.validPeer("127.0.0.1:7000") && Node.validPeer("example.org:65535")
+                && !Node.validPeer("nocolon") && !Node.validPeer("host:abc") && !Node.validPeer(":80")
+                && !Node.validPeer("host:") && !Node.validPeer("host:0") && !Node.validPeer("host:70000") && !Node.validPeer(null));
+        List<String> logs = Collections.synchronizedList(new ArrayList<>());
+        Node n = new Node(new Ledger(), 0, SelfTest.wallet(), null, logs::add);
+        n.connect("garbage");
+        check("connecting to a malformed peer address is a logged no-op, not an exception", n.peers().isEmpty() && logs.stream().anyMatch(x -> x.contains("bad peer")));
+        Transaction badTo = SelfTest.wallet().pay("not-an-address", 1, Params.MIN_FEE, 0);
+        String why = n.submit(badTo);
+        check("a transaction to a malformed address is reported as such, not as a bad signature",
+                why != null && why.contains("malformed address") && !why.startsWith("rejected: invalid signature"));
+
+        String dead = "127.0.0.1:1";                                  // nothing listens here
+        n.peers().add(dead);
+        n.gossip("TX x");
+        Thread.sleep(800);
+        check("a peer is NOT forgotten after one failed contact (it may just be busy)", n.peers().contains(dead));
+        n.gossip("TX x"); n.gossip("TX x");
+        long until = System.currentTimeMillis() + 5000;
+        while (n.peers().contains(dead) && System.currentTimeMillis() < until) Thread.sleep(50);
+        check("it is forgotten after " + Node.MAX_PEER_FAILURES + " failed contacts in a row", !n.peers().contains(dead));
+        boolean stopped = true;
+        try { n.stop(); } catch (RuntimeException e) { stopped = false; }
+        check("stop() on a node that never started does not throw", stopped);
+
+        section("Feed: a bad URL is a reported problem, not a crash");
+        Feed.Config bad = new Feed.Config();
+        bad.wbBase = "http://bad host"; bad.imfBase = "http://also bad";
+        String reason = null;
+        try { new Feed(bad).fetch(2025); } catch (Feed.FeedException e) { reason = e.getMessage(); }
+        check("an unparseable endpoint is reported per indicator ('bad URL'), never an uncaught IllegalArgumentException",
+                reason != null && reason.contains("bad URL") && reason.contains("gdp"));
     }
 
     static void rpcAndWallet() throws Exception {

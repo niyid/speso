@@ -11,6 +11,7 @@ import java.util.*;
 final class Json {
     private Json() {}
     private static final int MAX_DEPTH = 32;
+    private static final java.util.regex.Pattern NUMBER = java.util.regex.Pattern.compile("-?(0|[1-9]\\d*)(\\.\\d+)?([eE][+-]?\\d+)?");
 
     // ------------------------------------------------------------------ writing
 
@@ -160,8 +161,13 @@ final class Json {
                         case 't' -> sb.append('\t');
                         case 'u' -> {
                             if (i + 4 > s.length()) throw err("bad \\u escape");
-                            try { sb.append((char) Integer.parseInt(s.substring(i, i + 4), 16)); }
-                            catch (NumberFormatException ex) { throw err("bad \\u escape"); }
+                            int cp = 0;
+                            for (int k = 0; k < 4; k++) {          // exactly four hex digits: parseInt would also take "+1ab" or "-fff"
+                                int d = Character.digit(s.charAt(i + k), 16);
+                                if (d < 0) throw err("bad \\u escape");
+                                cp = cp * 16 + d;
+                            }
+                            sb.append((char) cp);
                             i += 4;
                         }
                         default -> throw err("bad escape");
@@ -176,6 +182,8 @@ final class Json {
             while (i < s.length() && "+-0123456789.eE".indexOf(s.charAt(i)) >= 0) i++;
             String t = s.substring(st, i);
             if (t.isEmpty()) throw err("unexpected character");
+            // The JSON grammar, not whatever Double.parseDouble accepts: no leading zeros ("007"), no "+5", no "1."
+            if (!NUMBER.matcher(t).matches()) throw err("bad number");
             try {
                 if (t.matches("-?\\d{1,18}")) return Long.parseLong(t);
                 return Double.parseDouble(t);

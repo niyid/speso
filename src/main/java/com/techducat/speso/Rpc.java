@@ -72,6 +72,7 @@ final class Rpc {
     // ------------------------------------------------------------------ plumbing
 
     private static final class HttpError extends RuntimeException {
+        private static final long serialVersionUID = 1L;
         final int code;
         HttpError(int code, String msg) { super(msg); this.code = code; }
     }

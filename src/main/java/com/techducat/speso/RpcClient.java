@@ -11,6 +11,7 @@ import java.util.Map;
 /** Talks to a node's Rpc. Knows nothing about keys: it only moves JSON. */
 final class RpcClient {
     static final class RpcException extends IOException {
+        private static final long serialVersionUID = 1L;
         final int status;
         RpcException(int status, String msg) { super(msg); this.status = status; }
     }

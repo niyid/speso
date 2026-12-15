@@ -1,0 +1,8 @@
+#!/bin/sh
+# Thin wallet (no chain, no mining; talks to a node's RPC):   ./bin/speso-wallet --wallet alice.dat new
+# Run with no arguments for the list of commands. -D options go in SPESO_JAVA_OPTS.
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+[ -d "$ROOT/out" ] || "$ROOT/build.sh" >&2
+# shellcheck disable=SC2086
+exec java $SPESO_JAVA_OPTS -cp "$ROOT/out" com.techducat.speso.Cli "$@"

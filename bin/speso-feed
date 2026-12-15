@@ -1,0 +1,8 @@
+#!/bin/sh
+# One-shot World Bank + IMF fetch:   ./bin/speso-feed --probe     (fetch, cross-check, print, write nothing)
+#                                    ./bin/speso-feed --out indicators.txt [--config feed.properties]
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+[ -d "$ROOT/out" ] || "$ROOT/build.sh" >&2
+# shellcheck disable=SC2086
+exec java $SPESO_JAVA_OPTS -cp "$ROOT/out" com.techducat.speso.Feed "$@"
