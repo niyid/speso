@@ -44,7 +44,6 @@
 - `.gitignore`: build output, IDE files, `*.zip`, key and wallet files.
 
 ### Not changed (noticed, left for the author)
-- `scripts/update_speso_usability.sh` calls `update_speso_usability.py`, which is not in the repository.
 - No lock stops two nodes from using the same `--data` directory at once.
 - `Transaction` numeric fields accept `+5` / leading zeros on the wire (decoded and re-encoded canonically, so
   hashes and ids are unaffected, but the raw text of a gossiped transaction is not unique).
